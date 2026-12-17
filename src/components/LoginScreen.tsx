@@ -1,124 +1,83 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
+import { signInWithPopup } from 'firebase/auth';
 import {
-  CheckCircle2,
-  KeyRound,
+  ExternalLink,
+  Loader2,
   Network,
-  Settings2,
   ShieldCheck,
   Sparkles,
   UserCheck,
 } from 'lucide-react';
 import { AuthUser } from '../types';
-import {
-  decodeGoogleJwt,
-  getGoogleClientId,
-  saveGoogleClientId,
-} from '../utils/auth';
 import { PLATFORM_LIST } from '../data/platforms';
-
-interface GoogleAccountsId {
-  initialize: (config: {
-    client_id: string;
-    callback: (response: { credential?: string }) => void;
-    auto_select?: boolean;
-  }) => void;
-  renderButton: (
-    parent: HTMLElement,
-    options: {
-      theme?: string;
-      size?: string;
-      width?: number;
-      text?: string;
-      shape?: string;
-      locale?: string;
-    }
-  ) => void;
-}
-
-declare global {
-  interface Window {
-    google?: {
-      accounts?: {
-        id?: GoogleAccountsId;
-      };
-    };
-  }
-}
+import { auth, googleProvider } from '../firebase';
 
 interface LoginScreenProps {
   onLogin: (user: AuthUser) => void;
 }
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
-  const [clientId, setClientId] = useState<string>(() => getGoogleClientId());
-  const [draftClientId, setDraftClientId] = useState<string>(() => getGoogleClientId());
-  const [showConfig, setShowConfig] = useState<boolean>(false);
-  const [gisReady, setGisReady] = useState<boolean>(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const [showBrowserFallback, setShowBrowserFallback] = useState(false);
 
-  const currentOrigin =
-    typeof window !== 'undefined' ? window.location.origin : '';
+  const isEmbedded =
+    typeof window !== 'undefined' && window.self !== window.top;
 
-  useEffect(() => {
-    if (!clientId) {
-      setGisReady(false);
-      return;
-    }
+  const standaloneUrl =
+    typeof window !== 'undefined' ? window.location.href : 'https://tky.semtasoft.com';
 
-    let attempts = 0;
-    const tryInit = () => {
-      const gis = window.google?.accounts?.id;
-      if (!gis || !googleBtnRef.current) {
-        attempts += 1;
-        if (attempts < 25) {
-          timer = window.setTimeout(tryInit, 200);
-        }
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setShowBrowserFallback(false);
+
+    if (typeof window !== 'undefined') {
+      const current = new URL(window.location.href);
+      if (current.hostname === '127.0.0.1') {
+        current.hostname = 'localhost';
+        window.location.replace(current.toString());
         return;
       }
-      try {
-        googleBtnRef.current.innerHTML = '';
-        gis.initialize({
-          client_id: clientId,
-          callback: (response) => {
-            if (!response.credential) {
-              setError('Google kimlik doğrulama yanıtı alınamadı.');
-              return;
-            }
-            const decoded = decodeGoogleJwt(response.credential);
-            if (!decoded) {
-              setError('Google oturum bilgisi çözümlenemedi.');
-              return;
-            }
-            setError(null);
-            onLogin(decoded);
-          },
-        });
-        gis.renderButton(googleBtnRef.current, {
-          theme: 'filled_black',
-          size: 'large',
-          width: 320,
-          text: 'continue_with',
-          shape: 'pill',
-          locale: 'tr',
-        });
-        setGisReady(true);
-        setError(null);
-      } catch {
-        setError('Google Giriş bileşeni başlatılamadı. Client ID değerini kontrol edin.');
+    }
+
+    setLoading(true);
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      const u = result.user;
+      onLogin({
+        id: u.uid,
+        name: u.displayName || u.email?.split('@')[0] || 'Kullanıcı',
+        email: u.email || '',
+        picture: u.photoURL || undefined,
+        mode: 'google',
+      });
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        setShowBrowserFallback(true);
       }
-    };
-
-    let timer = window.setTimeout(tryInit, 100);
-    return () => window.clearTimeout(timer);
-  }, [clientId, onLogin]);
-
-  const handleSaveClientId = (e: React.FormEvent) => {
-    e.preventDefault();
-    saveGoogleClientId(draftClientId);
-    setClientId(draftClientId.trim());
-    setShowConfig(false);
-    setError(null);
+      if (code === 'auth/popup-closed-by-user') {
+        setError('Google giriş penceresi kapatıldı. Tekrar deneyebilirsiniz.');
+      } else if (code === 'auth/popup-blocked') {
+        setError('Tarayıcı açılır pencereyi engelledi. İzin verip tekrar deneyin.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setError(
+          'Alan adı yetkilendirmesi yayılıyor (en fazla 60 sn). Sayfayı yenileyip tekrar deneyin.'
+        );
+      } else {
+        setError('Google ile giriş yapılırken bir hata oluştu. Lütfen tekrar deneyin.');
+      }
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleDemoLogin = () => {
@@ -221,39 +180,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
         </div>
 
         {error && (
-          <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200"
+          >
             {error}
           </div>
         )}
 
-        {/* Google Sign-In Section */}
         <div className="space-y-3">
-          {clientId ? (
-            <div className="flex flex-col items-center gap-2">
-              <div
-                ref={googleBtnRef}
-                className="flex min-h-[44px] w-full items-center justify-center"
-              />
-              {!gisReady && (
-                <p className="text-xs text-slate-500">
-                  Google ile Bağlan butonu yükleniyor...
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowConfig((v) => !v)}
-                className="inline-flex items-center gap-1 text-xs text-slate-400 transition hover:text-indigo-300"
-              >
-                <Settings2 className="h-3.5 w-3.5" />
-                Google Client ID Ayarını Düzenle
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setShowConfig((v) => !v)}
-              className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-700 bg-white px-4 py-3 text-sm font-semibold text-slate-900 shadow-sm transition hover:bg-slate-100"
-            >
+          <button
+            type="button"
+            disabled={loading}
+            onClick={handleGoogleLogin}
+            className="flex w-full items-center justify-center gap-2.5 rounded-xl border border-slate-700 bg-white px-4 py-3 text-sm font-semibold text-slate-900 shadow-sm transition hover:bg-slate-100 disabled:opacity-60"
+          >
+            {loading ? (
+              <Loader2 className="h-4 w-4 animate-spin text-slate-700" />
+            ) : (
               <svg className="h-4 w-4" viewBox="0 0 24 24">
                 <path
                   fill="#4285F4"
@@ -272,54 +216,20 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
                   d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
                 />
               </svg>
-              Google ile Bağlan
-            </button>
-          )}
+            )}
+            {loading ? 'Google ile bağlanılıyor...' : 'Google ile Bağlan'}
+          </button>
 
-          {showConfig && (
-            <form
-              onSubmit={handleSaveClientId}
-              className="rounded-xl border border-indigo-500/30 bg-slate-900/90 p-3.5 text-left"
+          {(isEmbedded || showBrowserFallback) && (
+            <a
+              href={standaloneUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-500/40 bg-indigo-500/10 px-4 py-2 text-xs font-medium text-indigo-200 transition hover:bg-indigo-500/20"
             >
-              <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-indigo-300">
-                <KeyRound className="h-3.5 w-3.5" />
-                Google OAuth Client ID (İsteğe Bağlı)
-              </div>
-              <p className="mb-2.5 text-[11px] leading-relaxed text-slate-400">
-                Gerçek Google girişi için Google Cloud OAuth Client ID&apos;nizi
-                yapıştırın veya ortam değişkeni olarak{' '}
-                <code className="rounded bg-slate-800 px-1 py-0.5 text-slate-200">
-                  VITE_GOOGLE_CLIENT_ID
-                </code>{' '}
-                ekleyin. İzin verilen JavaScript kaynağı:
-                <span className="mt-1 block truncate font-mono text-[10px] text-cyan-300">
-                  {currentOrigin || 'https://*.pages.dev'}
-                </span>
-              </p>
-              <input
-                type="text"
-                value={draftClientId}
-                onChange={(e) => setDraftClientId(e.target.value)}
-                placeholder="123456789-xxxx.apps.googleusercontent.com"
-                className="mb-2.5 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
-              />
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowConfig(false)}
-                  className="rounded-lg px-2.5 py-1.5 text-xs text-slate-400 hover:text-slate-200"
-                >
-                  Vazgeç
-                </button>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Kaydet ve Etkinleştir
-                </button>
-              </div>
-            </form>
+              <ExternalLink className="h-3.5 w-3.5" />
+              Giriş için Tarayıcıda Aç
+            </a>
           )}
 
           <div className="relative flex items-center py-1">
@@ -342,7 +252,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLogin }) => {
 
         <div className="mt-5 flex items-center justify-center gap-1.5 text-[11px] text-slate-500">
           <ShieldCheck className="h-3.5 w-3.5 text-emerald-500/80" />
-          Verileriniz tarayıcınızda saklanır ve JSON olarak yedeklenebilir.
+          Google hesabınızla güvenli oturum • JSON yedekleme destekli
         </div>
       </div>
     </div>

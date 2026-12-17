@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import {
   Download,
   LogOut,
@@ -31,6 +32,7 @@ import {
   saveUser,
   saveWorkspace,
 } from './utils/auth';
+import { auth } from './firebase';
 import { LoginScreen } from './components/LoginScreen';
 import { SpiderWebCanvas } from './components/SpiderWebCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -65,6 +67,24 @@ export default function App() {
     }, 2800);
   };
 
+  // Sync Firebase Google Sign-In state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (fbUser) => {
+      if (fbUser) {
+        const mapped: AuthUser = {
+          id: fbUser.uid,
+          name: fbUser.displayName || fbUser.email?.split('@')[0] || 'Kullanıcı',
+          email: fbUser.email || '',
+          picture: fbUser.photoURL || undefined,
+          mode: 'google',
+        };
+        saveUser(mapped);
+        setUser(mapped);
+      }
+    });
+    return () => unsub();
+  }, []);
+
   // Load workspace when user logs in
   useEffect(() => {
     if (!user) {
@@ -89,7 +109,14 @@ export default function App() {
     setUser(loggedInUser);
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (user?.mode === 'google') {
+      try {
+        await signOut(auth);
+      } catch {
+        // ignore signOut errors
+      }
+    }
     saveUser(null);
     setUser(null);
     setSelectedNodeId(null);

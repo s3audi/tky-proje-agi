@@ -10,6 +10,7 @@
     "deploy:cf": "npm run build && npx wrangler pages deploy dist --project-name tky-proje-agi"
   },
   "dependencies": {
+    "firebase": "^13.5.1",
     "lucide-react": "^0.469.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
