@@ -486,25 +486,50 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
         {tab === 'baglar' && (
           <div className="space-y-4">
+            {/* Primary Mindmap Parent */}
+            <div className="rounded-xl border border-slate-800/90 bg-slate-900/50 p-3">
+              <div className="text-[11px] font-medium text-slate-400">
+                Ana Mindmap Dalı (Otomatik)
+              </div>
+              <div className="mt-1 flex items-center gap-2 text-xs font-semibold text-white">
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: platform.color }}
+                />
+                TKY Merkez → {platform.label} → {node.name}
+              </div>
+            </div>
+
             <form
               onSubmit={handleCreateEdge}
               className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-900/70 p-3"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
                 <Link2 className="h-3.5 w-3.5 text-indigo-400" />
-                Yeni Ağ Bağlantısı Ekle
+                2. Çapraz Bağlantı Ekle (Diğer Proje / Platform)
               </div>
               <select
                 value={targetNodeId}
                 onChange={(e) => setTargetNodeId(e.target.value)}
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
               >
-                <option value="">Hedef proje seçin...</option>
-                {otherNodes.map((n) => (
-                  <option key={n.id} value={n.id}>
-                    {n.name} ({PLATFORMS[n.platform].label})
-                  </option>
-                ))}
+                <option value="">Hedef proje veya platform seçin...</option>
+                <optgroup label="Diğer Platformlar">
+                  {PLATFORM_LIST.filter(
+                    (p) => p.id !== node.platform && p.id !== 'other'
+                  ).map((p) => (
+                    <option key={`hub-${p.id}`} value={`hub-${p.id}`}>
+                      [Platform] {p.label}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Diğer Projeler">
+                  {otherNodes.map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.name} ({PLATFORMS[n.platform].label})
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               <select
                 value={relationType}
@@ -523,7 +548,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 type="text"
                 value={relationLabel}
                 onChange={(e) => setRelationLabel(e.target.value)}
-                placeholder="Bağlantı etiketi (örn. API akışı, UI kit)"
+                placeholder="Bağlantı etiketi (örn. Tasarım → Kod, API akışı)"
                 className="w-full rounded-lg border border-slate-800 bg-slate-950 px-2.5 py-2 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
               />
               <button
@@ -531,21 +556,28 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 disabled={!targetNodeId}
                 className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-40"
               >
-                Bağlantıyı Oluştur
+                Çapraz Bağlantıyı Oluştur
               </button>
             </form>
 
             <div className="space-y-2">
               {relatedEdges.length === 0 ? (
                 <p className="py-4 text-center text-xs text-slate-500">
-                  Bu projenin henüz bağlantısı yok.
+                  Henüz 2. çapraz bağlantı eklenmedi.
                 </p>
               ) : (
                 relatedEdges.map((edge) => {
                   const isOutgoing = edge.sourceId === node.id;
-                  const peer = allNodes.find(
-                    (n) => n.id === (isOutgoing ? edge.targetId : edge.sourceId)
-                  );
+                  const peerId = isOutgoing ? edge.targetId : edge.sourceId;
+                  const peer = allNodes.find((n) => n.id === peerId);
+                  const peerPlatform = peerId.startsWith('hub-')
+                    ? PLATFORMS[peerId.slice(4) as PlatformType]
+                    : null;
+                  const peerLabel = peer
+                    ? peer.name
+                    : peerPlatform
+                    ? `[Platform] ${peerPlatform.label}`
+                    : 'Bilinmeyen';
                   const rel = RELATION_META[edge.relation];
                   return (
                     <div
@@ -558,7 +590,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                             {isOutgoing ? '→' : '←'}
                           </span>
                           <span className="truncate font-medium">
-                            {peer?.name ?? 'Bilinmeyen'}
+                            {peerLabel}
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">

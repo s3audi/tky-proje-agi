@@ -50,6 +50,11 @@ export interface ProjectNode {
   updatedAt: string;
 }
 
+export interface PlatformHubPosition {
+  x: number;
+  y: number;
+}
+
 export interface ProjectEdge {
   id: string;
   sourceId: string;
@@ -61,6 +66,7 @@ export interface ProjectEdge {
 export interface TkyWorkspaceData {
   nodes: ProjectNode[];
   edges: ProjectEdge[];
+  hubPositions?: Partial<Record<PlatformType, PlatformHubPosition>>;
   version: number;
   exportedAt?: string;
 }

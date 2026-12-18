@@ -13,6 +13,7 @@ import {
 import {
   AuthUser,
   PdcaPhase,
+  PlatformHubPosition,
   PlatformType,
   ProjectEdge,
   ProjectNode,
@@ -24,6 +25,7 @@ import {
   INITIAL_NODES,
   PDCA_META,
   PLATFORM_LIST,
+  PLATFORMS,
   RELATION_META,
 } from './data/platforms';
 import {
@@ -32,10 +34,16 @@ import {
   saveUser,
   saveWorkspace,
 } from './utils/auth';
+import {
+  computeMindmapLayout,
+  computeNewChildPosition,
+  getDefaultHubPositions,
+} from './utils/mindmapLayout';
 import { auth } from './firebase';
 import { LoginScreen } from './components/LoginScreen';
 import { SpiderWebCanvas } from './components/SpiderWebCanvas';
 import { InspectorPanel } from './components/InspectorPanel';
+import { PlatformInspectorPanel } from './components/PlatformInspectorPanel';
 import { MatrixView } from './components/MatrixView';
 import { NewProjectModal } from './components/NewProjectModal';
 
@@ -43,7 +51,13 @@ export default function App() {
   const [user, setUser] = useState<AuthUser | null>(() => loadSavedUser());
   const [nodes, setNodes] = useState<ProjectNode[]>([]);
   const [edges, setEdges] = useState<ProjectEdge[]>([]);
+  const [hubPositions, setHubPositions] = useState<
+    Record<PlatformType, PlatformHubPosition>
+  >(() => getDefaultHubPositions());
+
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedPlatformHub, setSelectedPlatformHub] =
+    useState<PlatformType | null>(null);
   const [viewMode, setViewMode] = useState<'web' | 'matrix'>('web');
 
   // Filters
@@ -54,7 +68,9 @@ export default function App() {
   // Interactive Modes
   const [connectMode, setConnectMode] = useState(false);
   const [connectSourceId, setConnectSourceId] = useState<string | null>(null);
-  const [showNewModal, setShowNewModal] = useState(false);
+  const [newModalPlatform, setNewModalPlatform] = useState<PlatformType | null>(
+    null
+  );
   const [toast, setToast] = useState<string | null>(null);
 
   const importInputRef = useRef<HTMLInputElement | null>(null);
@@ -94,15 +110,20 @@ export default function App() {
     const ws = loadWorkspace(user.id);
     setNodes(ws.nodes);
     setEdges(ws.edges);
-    setSelectedNodeId(ws.nodes[0]?.id ?? null);
+    setHubPositions({
+      ...getDefaultHubPositions(),
+      ...(ws.hubPositions ?? {}),
+    });
+    setSelectedNodeId(null);
+    setSelectedPlatformHub(null);
     hydratedRef.current = true;
   }, [user]);
 
   // Persist workspace changes
   useEffect(() => {
     if (!user || !hydratedRef.current) return;
-    saveWorkspace(user.id, { nodes, edges, version: 1 });
-  }, [user, nodes, edges]);
+    saveWorkspace(user.id, { nodes, edges, hubPositions, version: 2 });
+  }, [user, nodes, edges, hubPositions]);
 
   const handleLogin = (loggedInUser: AuthUser) => {
     saveUser(loggedInUser);
@@ -120,6 +141,7 @@ export default function App() {
     saveUser(null);
     setUser(null);
     setSelectedNodeId(null);
+    setSelectedPlatformHub(null);
     setConnectMode(false);
     setConnectSourceId(null);
   };
@@ -164,8 +186,30 @@ export default function App() {
     setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, x, y } : n)));
   };
 
+  const handleMoveHub = (platform: PlatformType, x: number, y: number) => {
+    setHubPositions((prev) => ({
+      ...prev,
+      [platform]: { x, y },
+    }));
+  };
+
   const handleUpdateNode = (updated: ProjectNode) => {
-    setNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+    setNodes((prev) => {
+      const existing = prev.find((n) => n.id === updated.id);
+      // If the user switched the project's primary platform, move it smoothly under the new platform hub
+      if (existing && existing.platform !== updated.platform) {
+        const hubPos = hubPositions[updated.platform] ?? { x: 0, y: 195 };
+        const newPos = computeNewChildPosition(
+          updated.platform,
+          prev.filter((n) => n.id !== updated.id),
+          hubPos
+        );
+        return prev.map((n) =>
+          n.id === updated.id ? { ...updated, x: newPos.x, y: newPos.y } : n
+        );
+      }
+      return prev.map((n) => (n.id === updated.id ? updated : n));
+    });
   };
 
   const handleDeleteNode = (id: string) => {
@@ -174,27 +218,30 @@ export default function App() {
       prev.filter((e) => e.sourceId !== id && e.targetId !== id)
     );
     if (selectedNodeId === id) setSelectedNodeId(null);
-    notify('Proje düğümü ağdan kaldırıldı.');
+    notify('Proje dalı ağdan kaldırıldı.');
   };
 
   const handleCreateNode = (
     node: ProjectNode,
-    linkToNodeId?: string,
-    relation: RelationType = 'bagimlilik'
+    crossLinkTargetId?: string,
+    relation: RelationType = 'tasarim-kod'
   ) => {
     setNodes((prev) => [...prev, node]);
-    if (linkToNodeId) {
+    if (crossLinkTargetId) {
       const newEdge: ProjectEdge = {
         id: `edge-${Date.now()}`,
         sourceId: node.id,
-        targetId: linkToNodeId,
+        targetId: crossLinkTargetId,
         relation,
         label: RELATION_META[relation].label,
       };
       setEdges((prev) => [...prev, newEdge]);
     }
+    setSelectedPlatformHub(null);
     setSelectedNodeId(node.id);
-    notify(`"${node.name}" ağa eklendi.`);
+    notify(
+      `"${node.name}", ${PLATFORMS[node.platform].label} dalı olarak eklendi.`
+    );
   };
 
   const handleAddEdge = (
@@ -210,7 +257,7 @@ export default function App() {
         (e.sourceId === targetId && e.targetId === sourceId)
     );
     if (exists) {
-      notify('Bu iki proje arasında zaten bir bağ bulunuyor.');
+      notify('Bu iki düğüm arasında zaten bir çapraz bağ bulunuyor.');
       return;
     }
     setEdges((prev) => [
@@ -223,26 +270,26 @@ export default function App() {
         label,
       },
     ]);
-    notify('Yeni ağ bağlantısı oluşturuldu.');
+    notify('2. çapraz bağlantı oluşturuldu.');
   };
 
   const handleDeleteEdge = (edgeId: string) => {
     setEdges((prev) => prev.filter((e) => e.id !== edgeId));
-    notify('Bağlantı silindi.');
+    notify('Çapraz bağlantı silindi.');
   };
 
-  const handleConnectClick = (nodeId: string) => {
+  const handleConnectClick = (entityId: string) => {
     if (!connectSourceId) {
-      setConnectSourceId(nodeId);
+      setConnectSourceId(entityId);
       return;
     }
-    if (connectSourceId === nodeId) {
+    if (connectSourceId === entityId) {
       setConnectSourceId(null);
       return;
     }
     handleAddEdge(
       connectSourceId,
-      nodeId,
+      entityId,
       'bagimlilik',
       RELATION_META.bagimlilik.label
     );
@@ -251,55 +298,18 @@ export default function App() {
   };
 
   const handleAutoLayout = () => {
-    if (nodes.length === 0) return;
-    const sorted = [...nodes].sort((a, b) => b.qualityScore - a.qualityScore);
-    const nextPositions = new Map<string, { x: number; y: number }>();
-
-    // Highest score node at center if >= 85
-    const startIdx = sorted[0].qualityScore >= 85 ? 1 : 0;
-    if (startIdx === 1) {
-      nextPositions.set(sorted[0].id, { x: 0, y: 0 });
-    }
-
-    const ring1: ProjectNode[] = [];
-    const ring2: ProjectNode[] = [];
-    const ring3: ProjectNode[] = [];
-
-    for (let i = startIdx; i < sorted.length; i++) {
-      const n = sorted[i];
-      if (n.qualityScore >= 85) ring1.push(n);
-      else if (n.qualityScore >= 65) ring2.push(n);
-      else ring3.push(n);
-    }
-
-    const placeRing = (items: ProjectNode[], radius: number, offset: number) => {
-      items.forEach((item, idx) => {
-        const angle = (idx * Math.PI * 2) / Math.max(1, items.length) + offset;
-        nextPositions.set(item.id, {
-          x: Math.round(Math.cos(angle) * radius),
-          y: Math.round(Math.sin(angle) * radius),
-        });
-      });
-    };
-
-    placeRing(ring1, 145, -Math.PI / 2);
-    placeRing(ring2, 255, -Math.PI / 6);
-    placeRing(ring3, 365, Math.PI / 8);
-
-    setNodes((prev) =>
-      prev.map((n) => {
-        const pos = nextPositions.get(n.id);
-        return pos ? { ...n, x: pos.x, y: pos.y } : n;
-      })
-    );
-    notify('Düğümler TKY kalite halkalarına göre dizildi.');
+    const laidOut = computeMindmapLayout(nodes);
+    setHubPositions(laidOut.hubPositions);
+    setNodes(laidOut.nodes);
+    notify('Tüm platform dalları ve projeler Mindmap düzenine dizildi.');
   };
 
   const handleExportJson = () => {
     const payload: TkyWorkspaceData = {
       nodes,
       edges,
-      version: 1,
+      hubPositions,
+      version: 2,
       exportedAt: new Date().toISOString(),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], {
@@ -308,10 +318,10 @@ export default function App() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tky-orumcek-agi-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `tky-mindmap-agi-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    notify('TKY ağı JSON olarak indirildi.');
+    notify('TKY Mindmap ağı JSON olarak indirildi.');
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -325,10 +335,21 @@ export default function App() {
           notify('Geçersiz TKY JSON dosyası.');
           return;
         }
-        setNodes(parsed.nodes);
+        if (parsed.hubPositions) {
+          setNodes(parsed.nodes);
+          setHubPositions({
+            ...getDefaultHubPositions(),
+            ...parsed.hubPositions,
+          });
+        } else {
+          const laidOut = computeMindmapLayout(parsed.nodes);
+          setNodes(laidOut.nodes);
+          setHubPositions(laidOut.hubPositions);
+        }
         setEdges(parsed.edges);
-        setSelectedNodeId(parsed.nodes[0]?.id ?? null);
-        notify(`${parsed.nodes.length} proje düğümü içe aktarıldı.`);
+        setSelectedNodeId(null);
+        setSelectedPlatformHub(null);
+        notify(`${parsed.nodes.length} proje dalı içe aktarıldı.`);
       } catch {
         notify('JSON dosyası okunamadı.');
       }
@@ -338,10 +359,13 @@ export default function App() {
   };
 
   const handleResetDemo = () => {
-    setNodes(INITIAL_NODES);
+    const laidOut = computeMindmapLayout(INITIAL_NODES);
+    setNodes(laidOut.nodes);
+    setHubPositions(laidOut.hubPositions);
     setEdges(INITIAL_EDGES);
-    setSelectedNodeId(INITIAL_NODES[0].id);
-    notify('Örnek TKY ağı geri yüklendi.');
+    setSelectedNodeId(null);
+    setSelectedPlatformHub(null);
+    notify('Örnek TKY Mindmap ağı geri yüklendi.');
   };
 
   if (!user) {
@@ -366,7 +390,8 @@ export default function App() {
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              {nodes.length} proje • {edges.length} bağ • {liveCount} canlı
+              {nodes.length} proje dalı • {edges.length} çapraz bağ • {liveCount}{' '}
+              canlı
             </p>
           </div>
         </div>
@@ -384,7 +409,7 @@ export default function App() {
               }`}
             >
               <Network className="h-3.5 w-3.5" />
-              Örümcek Ağı
+              Mindmap Ağı
             </button>
             <button
               type="button"
@@ -402,7 +427,9 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setShowNewModal(true)}
+            onClick={() =>
+              setNewModalPlatform(selectedPlatformHub ?? 'figma')
+            }
             className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-indigo-600/30 transition hover:bg-indigo-500"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -556,12 +583,23 @@ export default function App() {
             <SpiderWebCanvas
               nodes={nodes}
               edges={edges}
+              hubPositions={hubPositions}
               selectedNodeId={selectedNodeId}
+              selectedPlatformHub={selectedPlatformHub}
               matchingIds={matchingIds}
               connectMode={connectMode}
               connectSourceId={connectSourceId}
-              onSelectNode={setSelectedNodeId}
+              onSelectNode={(id) => {
+                setSelectedNodeId(id);
+                if (id) setSelectedPlatformHub(null);
+              }}
+              onSelectPlatformHub={(p) => {
+                setSelectedPlatformHub(p);
+                if (p) setSelectedNodeId(null);
+              }}
+              onQuickAddProject={(p) => setNewModalPlatform(p)}
               onMoveNode={handleMoveNode}
+              onMoveHub={handleMoveHub}
               onConnectClick={handleConnectClick}
               onToggleConnectMode={() => {
                 setConnectMode((v) => !v);
@@ -574,7 +612,10 @@ export default function App() {
               nodes={matchingNodes}
               edges={edges}
               selectedNodeId={selectedNodeId}
-              onSelectNode={setSelectedNodeId}
+              onSelectNode={(id) => {
+                setSelectedPlatformHub(null);
+                setSelectedNodeId(id);
+              }}
             />
           )}
         </div>
@@ -591,13 +632,28 @@ export default function App() {
             onDeleteEdge={handleDeleteEdge}
           />
         )}
+
+        {!selectedNode && selectedPlatformHub && (
+          <PlatformInspectorPanel
+            platform={selectedPlatformHub}
+            nodes={nodes}
+            onClose={() => setSelectedPlatformHub(null)}
+            onAddProject={(p) => setNewModalPlatform(p)}
+            onSelectProject={(id) => {
+              setSelectedPlatformHub(null);
+              setSelectedNodeId(id);
+            }}
+          />
+        )}
       </main>
 
       {/* New Project Modal */}
-      {showNewModal && (
+      {newModalPlatform && (
         <NewProjectModal
           existingNodes={nodes}
-          onClose={() => setShowNewModal(false)}
+          hubPositions={hubPositions}
+          defaultPlatform={newModalPlatform}
+          onClose={() => setNewModalPlatform(null)}
           onCreate={handleCreateNode}
         />
       )}
